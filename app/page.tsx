@@ -90,18 +90,25 @@ export default function Home() {
       return;
     }
     const jobId = crypto.randomUUID();
-    setNotice(t("Opening secure payment…", "Abriendo el pago seguro…"));
-    const response = await fetch("/api/stripe/checkout", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jobId, title, durationHours: duration, ...coordinates }),
-    });
-    const result = await response.json();
-    if (result.url) {
-      window.location.href = result.url;
+    setNotice(t("Posting your shift…", "Publicando su turno…"));
+    try {
+      const response = await fetch("/api/jobs", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jobId, title, durationHours: duration, ...coordinates }),
+      });
+      const result = await response.json();
+      if (!response.ok && response.status !== 201) {
+        // Prototype mode still accepts the free post
+        if (result?.mode !== "prototype" && response.status !== 503) {
+          throw new Error(result.error || "Could not post");
+        }
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : t("Could not post. Please try again.", "No se pudo publicar. Inténtelo de nuevo."));
       return;
     }
-    setNotice(result.error || t("Secure payment could not be opened. Please try again.", "No se pudo abrir el pago seguro. Inténtelo de nuevo."));
+    setNotice(t(`Posted free: ${title} for ${duration} hours. Workers nearby can see it.`, `Publicado gratis: ${title} por ${duration} horas. Los trabajadores cercanos pueden verlo.`));
     setShowPost(false);
   }
 
@@ -143,7 +150,7 @@ export default function Home() {
                   </div>
                   <div className="space-y-2"><Label htmlFor="title">{t("What do you need help with?", "¿Con qué necesita ayuda?")}</Label><Input id="title" name="title" required placeholder={t("Example: Stock shelves", "Ejemplo: Surtir estantes")} /></div>
                   <div className="grid grid-cols-2 gap-3"><div className="space-y-2"><Label htmlFor="starts">{t("Start time", "Hora de inicio")}</Label><NativeSelect id="starts" name="starts" defaultValue="20"><option value="20">{t("In 20 minutes", "En 20 minutos")}</option><option value="45">{t("In 45 minutes", "En 45 minutos")}</option><option value="60">{t("In 1 hour", "En 1 hora")}</option></NativeSelect></div><div className="space-y-2"><Label htmlFor="duration">{t("Hours needed", "Horas necesarias")}</Label><NativeSelect id="duration" name="duration" value={postDuration} onChange={(event) => setPostDuration(Number(event.target.value))}><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option></NativeSelect></div></div>
-                  <div className="rounded-xl bg-[#e8f4ee] p-3 text-sm leading-6"><div className="flex justify-between"><span>{t("Listed worker rate", "Tarifa publicada")}</span><strong>{formatCents(payRate.listedRateCents)}/{t("hour", "hora")}</strong></div><div className="flex justify-between"><span>{t("Business fee", "Cargo al negocio")}</span><strong>$1/{t("hour", "hora")}</strong></div><div className="mt-2 flex justify-between border-t border-[#cbded4] pt-2"><span>{t(`Total for ${postDuration} hours`, `Total por ${postDuration} horas`)}</span><strong>{formatCents(payRate.businessRateCents * postDuration)}</strong></div></div><Button className="h-12 w-full bg-[#07110e] font-bold text-white">{t("Continue to payment", "Continuar al pago")}</Button>
+                  <div className="rounded-xl bg-[#e8f4ee] p-3 text-sm leading-6"><div className="flex justify-between"><span>{t("Listed worker rate", "Tarifa publicada")}</span><strong>{formatCents(payRate.listedRateCents)}/{t("hour", "hora")}</strong></div><div className="flex justify-between"><span>{t("Business fee", "Cargo al negocio")}</span><strong>{t("Free", "Gratis")}</strong></div><div className="mt-2 flex justify-between border-t border-[#cbded4] pt-2"><span>{t(`Total for ${postDuration} hours`, `Total por ${postDuration} horas`)}</span><strong>{t("Free", "Gratis")}</strong></div></div><Button className="h-12 w-full bg-[#07110e] font-bold text-white">{t("Post for Free", "Publicar gratis")}</Button>
                 </form></DialogContent>
             </Dialog>
           </div>
