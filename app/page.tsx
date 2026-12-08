@@ -85,9 +85,8 @@ export default function Home() {
     const title = String(data.get("title") || "Urgent local help");
     const duration = Number(data.get("duration") || 4);
     if (!coordinates) {
-      setNotice(t("Use your location first so Cardabl can verify the correct state rate.", "Primero use su ubicación para que CardAbl verifique la tarifa correcta de su estado."));
-      setShowPost(false);
-      document.getElementById("nearby")?.scrollIntoView({ behavior: "smooth" });
+      setNotice(t("Use your location first so Cardabl can set the correct state rate.", "Primero use su ubicación para que CardAbl fije la tarifa correcta de su estado."));
+      // keep the modal open so the user can grant location
       return;
     }
     const jobId = crypto.randomUUID();
@@ -127,11 +126,22 @@ export default function Home() {
         <div><div className="mb-5 flex items-center gap-2 text-sm font-semibold text-[#baff29]"><Sparkles className="size-4" /> {t("Jobs can start in as little as 20 minutes", "Los trabajos pueden comenzar en solo 20 minutos")}</div>
           <h1 className="max-w-2xl text-4xl font-black leading-[.98] tracking-[-.045em] sm:text-6xl">{t("Need work—or help—right now?", "¿Necesita trabajo—o ayuda—ahora mismo?")}</h1>
           <p className="mt-5 max-w-xl text-lg leading-7 text-white/65">{t("CardAbl matches local businesses with nearby people for urgent, entry-level shifts. Your state’s current listed rate is", "CardAbl conecta negocios locales con personas cercanas para turnos urgentes de nivel inicial. La tarifa actual de su estado es")} <strong className="text-white">{formatCents(payRate.listedRateCents)} {t("an hour", "por hora")}</strong>.</p>
+          <div className="mt-5"><button type="button" onClick={useLocation} className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/5 px-4 py-2 text-sm font-bold text-white hover:bg-white/10"><LocateFixed className="size-4 text-[#baff29]" /> {coordinates ? location : t("Use my location", "Usar mi ubicación")}</button></div>
           <div className="mt-7 grid grid-cols-2 gap-3">
             <Button size="lg" className="h-14 rounded-2xl bg-[#baff29] text-base font-black text-[#07110e] hover:bg-[#d0ff68]" onClick={() => document.getElementById("nearby")?.scrollIntoView({ behavior: "smooth" })}><Navigation className="size-5" /> {t("Find a job", "Buscar trabajo")}</Button>
             <Dialog open={showPost} onOpenChange={setShowPost}><DialogTrigger asChild><Button size="lg" variant="outline" className="h-14 rounded-2xl border-white/20 bg-white/5 text-base font-black text-white hover:bg-white/10 hover:text-white"><BriefcaseBusiness className="size-5" /> {t("Post urgent help", "Publicar ayuda urgente")}</Button></DialogTrigger>
               <DialogContent className="border-[#d6e3dc] bg-[#f7faf8] text-[#07110e] sm:max-w-md"><DialogHeader><DialogTitle className="text-2xl font-black">{t("Post urgent help", "Publicar ayuda urgente")}</DialogTitle><DialogDescription>{isSpanish ? `Llegue a trabajadores disponibles dentro de 5–10 millas. Los turnos en ${payRate.stateName} pagan ${formatCents(payRate.listedRateCents)} por hora.` : `Reach available workers within 5–10 miles. ${payRate.stateName} shifts are listed at ${formatCents(payRate.listedRateCents)}/hour.`}</DialogDescription></DialogHeader>
-                <form className="mt-2 space-y-4" onSubmit={submitJob}><div className="space-y-2"><Label htmlFor="title">{t("What do you need help with?", "¿Con qué necesita ayuda?")}</Label><Input id="title" name="title" required placeholder={t("Example: Stock shelves", "Ejemplo: Surtir estantes")} /></div>
+                <form className="mt-2 space-y-4" onSubmit={submitJob}>
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-[#cbded4] bg-white px-3 py-2">
+                    <div className="text-sm">
+                      <p className="font-bold">{coordinates ? t("Location set", "Ubicación lista") : t("Location needed", "Se necesita ubicación")}</p>
+                      <p className="text-xs text-[#587068]">{coordinates ? location : t("Required to set the state rate", "Necesaria para fijar la tarifa del estado")}</p>
+                    </div>
+                    <button type="button" onClick={useLocation} className="flex items-center gap-1.5 rounded-lg bg-[#07110e] px-3 py-2 text-xs font-bold text-white">
+                      <LocateFixed className="size-3.5" /> {coordinates ? t("Update", "Actualizar") : t("Use my location", "Usar mi ubicación")}
+                    </button>
+                  </div>
+                  <div className="space-y-2"><Label htmlFor="title">{t("What do you need help with?", "¿Con qué necesita ayuda?")}</Label><Input id="title" name="title" required placeholder={t("Example: Stock shelves", "Ejemplo: Surtir estantes")} /></div>
                   <div className="grid grid-cols-2 gap-3"><div className="space-y-2"><Label htmlFor="starts">{t("Start time", "Hora de inicio")}</Label><NativeSelect id="starts" name="starts" defaultValue="20"><option value="20">{t("In 20 minutes", "En 20 minutos")}</option><option value="45">{t("In 45 minutes", "En 45 minutos")}</option><option value="60">{t("In 1 hour", "En 1 hora")}</option></NativeSelect></div><div className="space-y-2"><Label htmlFor="duration">{t("Hours needed", "Horas necesarias")}</Label><NativeSelect id="duration" name="duration" value={postDuration} onChange={(event) => setPostDuration(Number(event.target.value))}><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option></NativeSelect></div></div>
                   <div className="rounded-xl bg-[#e8f4ee] p-3 text-sm leading-6"><div className="flex justify-between"><span>{t("Listed worker rate", "Tarifa publicada")}</span><strong>{formatCents(payRate.listedRateCents)}/{t("hour", "hora")}</strong></div><div className="flex justify-between"><span>{t("Business fee", "Cargo al negocio")}</span><strong>$1/{t("hour", "hora")}</strong></div><div className="mt-2 flex justify-between border-t border-[#cbded4] pt-2"><span>{t(`Total for ${postDuration} hours`, `Total por ${postDuration} horas`)}</span><strong>{formatCents(payRate.businessRateCents * postDuration)}</strong></div></div><Button className="h-12 w-full bg-[#07110e] font-bold text-white">{t("Continue to payment", "Continuar al pago")}</Button>
                 </form></DialogContent>
