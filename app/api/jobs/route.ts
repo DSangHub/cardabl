@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { getPayRateForCoordinates } from "@/lib/geolocation";
 
+const configured = () => Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
 const noCache = { "Cache-Control": "private, no-store" };
 const reply = (value: object, status = 200) => Response.json(value, { status, headers: noCache });
 const valid = (value: unknown, max: number): value is number =>
@@ -9,6 +10,7 @@ const rad = (n: number) => n * Math.PI / 180;
 
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
+  if (!configured()) return reply({ error: "The jobs database is not configured for this deployment." }, 503);
   const db = await createClient();
   let latitude = Number(params.get("latitude") ?? NaN);
   let longitude = Number(params.get("longitude") ?? NaN);
@@ -64,6 +66,7 @@ export async function POST(request: Request) {
     !valid(latitude, 90) || !valid(longitude, 180)) {
     return reply({ error: "Enter a valid title, category, schedule, and location." }, 400);
   }
+  if (!configured()) return reply({ error: "The jobs database is not configured for this deployment." }, 503);
   const db = await createClient();
   const { data: { user } } = await db.auth.getUser();
   if (!user) return reply({ error: "Sign in and save a Business profile before posting." }, 401);
