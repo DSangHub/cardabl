@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { BriefcaseBusiness, CheckCircle2, Clock3, CreditCard, DollarSign, Languages, LocateFixed, MapPin, Navigation, ShieldCheck, Sparkles, WalletCards, X } from "lucide-react";
@@ -11,28 +11,24 @@ import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
 import { formatCents, getStatePayRate, type StatePayRate } from "@/lib/state-pay-rates";
 
-type Job = { id: number; title: string; titleEs: string; business: string; distance: number; starts: string; startsEs: string; duration: number; category: string; categoryEs: string };
-const seedJobs: Job[] = [
-  { id: 1, title: "Event setup helper", titleEs: "Ayudante para preparar eventos", business: "Fig Garden Events", distance: 2.1, starts: "20 min", startsEs: "20 min", duration: 4, category: "Events", categoryEs: "Eventos" },
-  { id: 2, title: "Stockroom organizer", titleEs: "Organizador de almacén", business: "Local Market", distance: 4.7, starts: "45 min", startsEs: "45 min", duration: 5, category: "Retail", categoryEs: "Ventas" },
-  { id: 3, title: "Lunch rush support", titleEs: "Apoyo durante la hora del almuerzo", business: "Main Street Grill", distance: 6.3, starts: "1 hr", startsEs: "1 hora", duration: 3, category: "Food service", categoryEs: "Comida" },
-];
+type Job = { id: string; title: string; business: string; distance: number; startsAt: string; duration: number; category: string; rate: number };
 
 export default function Home() {
   const [language, setLanguage] = useState<"en" | "es">("en");
   const [radius, setRadius] = useState(10);
-  const [jobs] = useState(seedJobs);
+  const [visible, setJobs] = useState<Job[]>([]);
+  const [searchMessage, setSearchMessage] = useState("");
+  const [jobAlert, setJobAlert] = useState("");
+  const [pendingPost, setPendingPost] = useState(false);
   const [location, setLocation] = useState("Fresno, CA");
   const [coordinates, setCoordinates] = useState<{ latitude: number; longitude: number } | null>(null);
   const [payRate, setPayRate] = useState<StatePayRate>(() => getStatePayRate("CA")!);
   const [postDuration, setPostDuration] = useState(4);
-  const [claimed, setClaimed] = useState<number | null>(null);
   const [showPost, setShowPost] = useState(false);
   const [notice, setNotice] = useState("");
   const [selectedCard, setSelectedCard] = useState("Home Depot");
   const [addingCard, setAddingCard] = useState(false);
   const [customCard, setCustomCard] = useState("");
-  const visible = useMemo(() => jobs.filter((job) => job.distance <= radius), [jobs, radius]);
   const today = new Date().getDay();
   const promotionalCashBack = today === 1 || today === 2 ? 5 : today >= 3 && today <= 5 ? 3 : 2;
   const isSpanish = language === "es";
@@ -47,6 +43,58 @@ export default function Home() {
     });
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => undefined);
     return () => cancelAnimationFrame(languageFrame);
+  }, []);
+
+  useEffect(() => {
+    if (!coordinates) return;
+    const controller = new AbortController();
+    let running = false;
+    async function refresh() {
+      if (running || controller.signal.aborted || !coordinates) return;
+      running = true;
+      try {
+        const response = await fetch(`/api/jobs?latitude=${coordinates.latitude}&longitude=${coordinates.longitude}&radius=${radius}`, { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) throw new Error("Search failed");
+        const result = await response.json();
+        if (!controller.signal.aborted) { setJobs(result.jobs); setSearchMessage(""); }
+      } catch {
+        if (!controller.signal.aborted) setSearchMessage("Could not load nearby shifts. Retrying shortly.");
+      } finally { running = false; }
+    }
+    void refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [coordinates, radius]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const seen = new Set<string>();
+    let initialized = false;
+    let running = false;
+    async function checkAlerts() {
+      if (running || controller.signal.aborted) return;
+      running = true;
+      try {
+        const response = await fetch("/api/jobs?alerts=1", { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) return;
+        const { jobs } = await response.json() as { jobs: Job[] };
+        if (controller.signal.aborted) return;
+        const fresh = initialized ? jobs.filter(job => !seen.has(job.id)) : [];
+        jobs.forEach(job => seen.add(job.id));
+        initialized = true;
+        if (!fresh.length) return;
+        const alert = fresh.length === 1 ? `New nearby shift: ${fresh[0].title}` : `${fresh.length} new nearby shifts`;
+        setJobAlert(alert);
+        if ("Notification" in window && Notification.permission === "granted") {
+          const worker = await navigator.serviceWorker?.getRegistration();
+          if (worker) await worker.showNotification("CardAbl job alert", { body: alert, tag: "cardabl-nearby-jobs" });
+        }
+      } catch { /* Retry without interrupting search. */ }
+      finally { running = false; }
+    }
+    void checkAlerts();
+    const timer = setInterval(checkAlerts, 15000);
+    return () => { controller.abort(); clearInterval(timer); };
   }, []);
 
   function toggleLanguage() {
@@ -82,31 +130,31 @@ export default function Home() {
   async function submitJob(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const title = String(data.get("title") || "Urgent local help");
+    const title = String(data.get("title") || "").trim();
     const duration = Number(data.get("duration") || 4);
     if (!coordinates) {
       setNotice(t("Use your location first so Cardabl can set the correct state rate.", "Primero use su ubicación para que CardAbl fije la tarifa correcta de su estado."));
       // keep the modal open so the user can grant location
       return;
     }
-    const jobId = crypto.randomUUID();
+    if (pendingPost) return;
+    setPendingPost(true);
     setNotice(t("Posting your shift…", "Publicando su turno…"));
     try {
       const response = await fetch("/api/jobs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ jobId, title, durationHours: duration, ...coordinates }),
+        body: JSON.stringify({ title, durationHours: duration, startsIn: Number(data.get("starts")), category: String(data.get("category")), ...coordinates }),
       });
       const result = await response.json();
-      if (!response.ok && response.status !== 201) {
-        // Prototype mode still accepts the free post
-        if (result?.mode !== "prototype" && response.status !== 503) {
-          throw new Error(result.error || "Could not post");
-        }
+      if (response.status !== 201 || !result.job?.id) {
+        throw new Error(result.error || "The shift could not be saved.");
       }
     } catch (error) {
       setNotice(error instanceof Error ? error.message : t("Could not post. Please try again.", "No se pudo publicar. Inténtelo de nuevo."));
       return;
+    } finally {
+      setPendingPost(false);
     }
     setNotice(t(`Posted free: ${title} for ${duration} hours. Workers nearby can see it.`, `Publicado gratis: ${title} por ${duration} horas. Los trabajadores cercanos pueden verlo.`));
     setShowPost(false);
@@ -148,16 +196,16 @@ export default function Home() {
                       <LocateFixed className="size-3.5" /> {coordinates ? t("Update", "Actualizar") : t("Use my location", "Usar mi ubicación")}
                     </button>
                   </div>
-                  <div className="space-y-2"><Label htmlFor="title">{t("What do you need help with?", "¿Con qué necesita ayuda?")}</Label><Input id="title" name="title" required placeholder={t("Example: Stock shelves", "Ejemplo: Surtir estantes")} /></div>
-                  <div className="grid grid-cols-2 gap-3"><div className="space-y-2"><Label htmlFor="starts">{t("Start time", "Hora de inicio")}</Label><NativeSelect id="starts" name="starts" defaultValue="20"><option value="20">{t("In 20 minutes", "En 20 minutos")}</option><option value="45">{t("In 45 minutes", "En 45 minutos")}</option><option value="60">{t("In 1 hour", "En 1 hora")}</option></NativeSelect></div><div className="space-y-2"><Label htmlFor="duration">{t("Hours needed", "Horas necesarias")}</Label><NativeSelect id="duration" name="duration" value={postDuration} onChange={(event) => setPostDuration(Number(event.target.value))}><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option></NativeSelect></div></div>
-                  <div className="rounded-xl bg-[#e8f4ee] p-3 text-sm leading-6"><div className="flex justify-between"><span>{t("Listed worker rate", "Tarifa publicada")}</span><strong>{formatCents(payRate.listedRateCents)}/{t("hour", "hora")}</strong></div><div className="flex justify-between"><span>{t("Business fee", "Cargo al negocio")}</span><strong>{t("Free", "Gratis")}</strong></div><div className="mt-2 flex justify-between border-t border-[#cbded4] pt-2"><span>{t(`Total for ${postDuration} hours`, `Total por ${postDuration} horas`)}</span><strong>{t("Free", "Gratis")}</strong></div></div><Button className="h-12 w-full bg-[#07110e] font-bold text-white">{t("Post for Free", "Publicar gratis")}</Button>
+                  <div className="space-y-2"><Label htmlFor="title">{t("What do you need help with?", "¿Con qué necesita ayuda?")}</Label><Input id="title" name="title" maxLength={120} required placeholder={t("Example: Stock shelves", "Ejemplo: Surtir estantes")} /></div>
+                  <div className="space-y-2"><Label htmlFor="category">{t("Job category", "Categoría")}</Label><NativeSelect id="category" name="category"><option value="General">General</option><option value="Retail">{t("Retail", "Ventas")}</option><option value="Events">{t("Events", "Eventos")}</option><option value="Food service">{t("Food service", "Comida")}</option></NativeSelect></div><div className="grid grid-cols-2 gap-3"><div className="space-y-2"><Label htmlFor="starts">{t("Start time", "Hora de inicio")}</Label><NativeSelect id="starts" name="starts" defaultValue="20"><option value="20">{t("In 20 minutes", "En 20 minutos")}</option><option value="45">{t("In 45 minutes", "En 45 minutos")}</option><option value="60">{t("In 1 hour", "En 1 hora")}</option></NativeSelect></div><div className="space-y-2"><Label htmlFor="duration">{t("Hours needed", "Horas necesarias")}</Label><NativeSelect id="duration" name="duration" value={postDuration} onChange={(event) => setPostDuration(Number(event.target.value))}><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option></NativeSelect></div></div>
+                  <div className="rounded-xl bg-[#e8f4ee] p-3 text-sm leading-6"><div className="flex justify-between"><span>{t("Listed worker rate", "Tarifa publicada")}</span><strong>{formatCents(payRate.listedRateCents)}/{t("hour", "hora")}</strong></div><div className="flex justify-between"><span>{t("Business fee", "Cargo al negocio")}</span><strong>{t("Free", "Gratis")}</strong></div><div className="mt-2 flex justify-between border-t border-[#cbded4] pt-2"><span>{t(`Total for ${postDuration} hours`, `Total por ${postDuration} horas`)}</span><strong>{t("Free", "Gratis")}</strong></div></div>{notice && <p role="status" className="text-sm text-[#184b39]">{notice}</p>}<Button disabled={pendingPost} className="h-12 w-full bg-[#07110e] font-bold text-white">{t("Post for Free", "Publicar gratis")}</Button>
                 </form></DialogContent>
             </Dialog>
           </div>
           <div className="mt-6 flex flex-wrap gap-x-5 gap-y-2 text-sm text-white/55"><span className="flex items-center gap-2"><ShieldCheck className="size-4 text-[#baff29]" /> {t("Verified profiles", "Perfiles verificados")}</span><span className="flex items-center gap-2"><CreditCard className="size-4 text-[#baff29]" /> {t("Secure card payment", "Pago seguro con tarjeta")}</span><span>{t("1099 independent work", "Trabajo independiente 1099")}</span></div>
         </div>
         <aside className="relative overflow-hidden rounded-[2rem] bg-[#eff7f2] p-5 text-[#07110e] shadow-2xl shadow-black/30 sm:p-7"><div className="absolute right-0 top-0 h-40 w-40 rounded-full bg-[#baff29]/35 blur-3xl" />
-          <div className="relative flex items-center justify-between"><div><p className="text-sm font-bold text-[#426056]">{t("WORKER TAKE-HOME", "PAGO NETO DEL TRABAJADOR")}</p><p className="mt-1 text-5xl font-black tracking-tight">{formatCents(payRate.workerRateCents)}<span className="text-xl">/{t("hr", "h")}</span></p><p className="mt-1 text-sm text-[#587068]">{formatCents(payRate.listedRateCents)} {t("rate", "tarifa")} − $1 {t("CardAbl fee", "cargo de CardAbl")}</p><p className="mt-1 text-xs font-bold text-[#35705a]">{payRate.stateName} · {t("income rank", "puesto de ingresos")} #{payRate.rank}</p></div><WalletCards className="size-12 text-[#184b39]" /></div>
+          <div className="relative flex items-center justify-between"><div><p className="text-sm font-bold text-[#426056]">{t("WORKER TAKE-HOME", "PAGO NETO DEL TRABAJADOR")}</p><p className="mt-1 text-5xl font-black tracking-tight">{formatCents(payRate.listedRateCents)}<span className="text-xl">/{t("hr", "h")}</span></p><p className="mt-1 text-sm text-[#587068]">{formatCents(payRate.listedRateCents)} {t("rate", "tarifa")} · {t("No CardAbl fee", "Sin cargo de CardAbl")}</p><p className="mt-1 text-xs font-bold text-[#35705a]">{payRate.stateName} · {t("income rank", "puesto de ingresos")} #{payRate.rank}</p></div><WalletCards className="size-12 text-[#184b39]" /></div>
           <div className="relative mt-7 rounded-2xl bg-white p-4 shadow-sm"><p className="font-black">{t("Choose where you get paid", "Elija dónde recibir su pago")}</p><p className="mt-1 text-sm leading-6 text-[#587068]">{t("Send earnings to an eligible debit card or bank account.", "Envíe sus ganancias a una tarjeta de débito o cuenta bancaria elegible.")}</p><div className="mt-4 flex flex-wrap gap-2"><Link href="/profile#payout" className="rounded-lg border border-[#b9d2c6] bg-[#f4faf7] px-3 py-2 text-xs font-bold transition hover:border-[#184b39] hover:bg-[#e8f4ee]">{t("Connect debit card", "Conectar tarjeta de débito")}</Link><Link href="/profile#payout" className="rounded-lg border border-[#b9d2c6] bg-[#f4faf7] px-3 py-2 text-xs font-bold transition hover:border-[#184b39] hover:bg-[#e8f4ee]">{t("Connect bank account", "Conectar cuenta bancaria")}</Link></div></div>
           <div className="relative mt-4 rounded-2xl border border-[#d6e3dc] bg-white p-4 shadow-sm">
             <div className="flex items-center justify-between gap-3"><div><p className="font-black">{t("Payment options", "Opciones de pago")}</p><p className="mt-1 text-sm leading-5 text-[#587068]">{t("Available methods appear securely at checkout.", "Los métodos disponibles aparecen de forma segura al pagar.")}</p></div><span className="rounded-full bg-[#e8f4ee] px-3 py-1 text-xs font-bold text-[#184b39]">{t("Powered by Stripe", "Procesado por Stripe")}</span></div>
@@ -198,7 +246,7 @@ export default function Home() {
           </div>
           <div className="mt-7 grid gap-4 md:grid-cols-3">
             <div className="rounded-2xl bg-white p-5 shadow-sm"><span className="grid size-10 place-items-center rounded-xl bg-[#baff29] font-black">1</span><h3 className="mt-4 text-lg font-black">{t("Complete the shift", "Complete el turno")}</h3><p className="mt-2 text-sm leading-6 text-[#587068]">{t("Clock in, do the posted work and finish the agreed shift.", "Registre su entrada, haga el trabajo publicado y termine el turno acordado.")}</p></div>
-            <div className="rounded-2xl bg-white p-5 shadow-sm"><span className="grid size-10 place-items-center rounded-xl bg-[#baff29] font-black">2</span><h3 className="mt-4 text-lg font-black">{t("Business approves it", "El negocio lo aprueba")}</h3><p className="mt-2 text-sm leading-6 text-[#587068]">{isSpanish ? `El negocio confirma las horas completadas. En ${payRate.stateName}, su pago neto actual es ${formatCents(payRate.workerRateCents)} por hora.` : `The business confirms the completed hours. In ${payRate.stateName}, your current take-home rate is ${formatCents(payRate.workerRateCents)} per hour.`}</p></div>
+            <div className="rounded-2xl bg-white p-5 shadow-sm"><span className="grid size-10 place-items-center rounded-xl bg-[#baff29] font-black">2</span><h3 className="mt-4 text-lg font-black">{t("Business approves it", "El negocio lo aprueba")}</h3><p className="mt-2 text-sm leading-6 text-[#587068]">{isSpanish ? `El negocio confirma las horas completadas. En ${payRate.stateName}, su pago neto actual es ${formatCents(payRate.listedRateCents)} por hora.` : `The business confirms the completed hours. In ${payRate.stateName}, your current take-home rate is ${formatCents(payRate.listedRateCents)} per hour.`}</p></div>
             <div className="rounded-2xl bg-white p-5 shadow-sm"><span className="grid size-10 place-items-center rounded-xl bg-[#baff29] font-black">3</span><h3 className="mt-4 text-lg font-black">{t("Receive your earnings", "Reciba sus ganancias")}</h3><p className="mt-2 text-sm leading-6 text-[#587068]">{t("Stripe sends your earnings to your eligible bank account or debit card. Faster payout options may carry a clearly disclosed fee.", "Stripe envía sus ganancias a su cuenta bancaria o tarjeta de débito elegible. Las opciones de pago más rápido pueden incluir un cargo claramente indicado.")}</p></div>
           </div>
           <div className="mt-5 grid gap-3 rounded-2xl bg-[#0f2d23] p-5 text-white sm:grid-cols-3">
@@ -207,16 +255,19 @@ export default function Home() {
             <span className="flex items-center gap-2 text-sm font-bold"><ShieldCheck className="size-5 text-[#baff29]" /> {t("Bank details handled by Stripe", "Datos bancarios administrados por Stripe")}</span>
           </div>
           <div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-[#cbded4] bg-white p-4"><strong>{t("Ranks", "Puestos")} 1–10 · $25/{t("hr", "h")}</strong><p className="mt-1 text-xs text-[#62766f]">{t("Highest state per-capita income band", "Estados con mayores ingresos por persona")}</p></div><div className="rounded-xl border border-[#cbded4] bg-white p-4"><strong>{t("Ranks", "Puestos")} 11–25 · $20/{t("hr", "h")}</strong><p className="mt-1 text-xs text-[#62766f]">{t("Middle state income band", "Estados con ingresos medios")}</p></div><div className="rounded-xl border border-[#cbded4] bg-white p-4"><strong>{t("Ranks", "Puestos")} 26–50 · $18/{t("hr", "h")}</strong><p className="mt-1 text-xs text-[#62766f]">{t("Remaining states", "Demás estados")}</p></div></div>
-          <p className="mt-4 text-xs leading-5 text-[#62766f]">{t("CardAbl uses the 2025 state per-capita personal-income ranking and deducts only the displayed $1-per-hour worker platform fee. Location verification sets the rate. The applicable state or local minimum wage controls if it is higher. Optional instant-payout fees, if selected, are shown before confirmation.", "CardAbl usa la clasificación estatal de ingresos personales por persona de 2025 y solo descuenta el cargo mostrado de $1 por hora al trabajador. La verificación de ubicación establece la tarifa. Se aplica el salario mínimo estatal o local si es mayor. Los cargos opcionales por pago instantáneo se muestran antes de confirmar.")}</p>
+          <p className="mt-4 text-xs leading-5 text-[#62766f]">{t("CardAbl uses the 2025 state per-capita personal-income ranking and charges no hourly platform fee. Location verification sets the rate. The applicable state or local minimum wage controls if it is higher. Optional instant-payout fees, if selected, are shown before confirmation.", "CardAbl usa la clasificación estatal de ingresos personales por persona de 2025 y no cobra una tarifa de plataforma por hora. La verificación de ubicación establece la tarifa. Se aplica el salario mínimo estatal o local si es mayor. Los cargos opcionales por pago instantáneo se muestran antes de confirmar.")}</p>
         </div>
       </section>
 
       <section id="nearby" className="border-t border-white/10 bg-[#0b1915] px-4 py-8 sm:px-7"><div className="mx-auto max-w-6xl">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-sm font-bold text-[#baff29]">{t("AVAILABLE NOW", "DISPONIBLE AHORA")}</p><h2 className="mt-1 text-3xl font-black">{t("Urgent jobs nearby", "Trabajos urgentes cercanos")}</h2></div><div className="flex gap-2"><button onClick={useLocation} className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-sm font-bold"><LocateFixed className="size-4" /> {location}</button><div className="flex rounded-xl bg-white/10 p-1">{[5, 10].map((value) => <button key={value} onClick={() => setRadius(value)} className={`rounded-lg px-3 py-1 text-sm font-bold ${radius === value ? "bg-white text-[#07110e]" : "text-white/60"}`}>{value} mi</button>)}</div></div></div>
         {notice && <div className="mt-4 flex items-center justify-between rounded-xl bg-[#baff29]/10 px-4 py-3 text-sm text-[#dfff9b]"><span>{notice}</span><button aria-label={t("Dismiss", "Cerrar")} onClick={() => setNotice("")}><X className="size-4" /></button></div>}
-        <div className="mt-5 grid gap-3 lg:grid-cols-3">{visible.map((job) => <article key={job.id} className="rounded-2xl border border-white/10 bg-white/[.055] p-5 transition hover:-translate-y-1 hover:border-[#baff29]/50"><div className="flex items-center justify-between"><span className="rounded-full bg-[#baff29]/15 px-3 py-1 text-xs font-bold text-[#dfff9b]">{isSpanish ? job.categoryEs : job.category}</span><span className="flex items-center gap-1 text-sm text-white/55"><MapPin className="size-4" /> {job.distance} mi</span></div><h3 className="mt-5 text-xl font-black">{isSpanish ? job.titleEs : job.title}</h3><p className="mt-1 text-sm text-white/55">{job.business}</p><div className="mt-5 flex items-center justify-between border-t border-white/10 pt-4"><div><p className="text-lg font-black">{formatCents(job.duration * payRate.listedRateCents)}</p><p className="flex items-center gap-1 text-xs text-white/45"><Clock3 className="size-3" /> {job.duration} {t("hrs", "h")} · {formatCents(payRate.listedRateCents)}/{t("hr", "h")} · {t("starts", "comienza")} {isSpanish ? job.startsEs : job.starts}</p></div><Button onClick={() => setClaimed(job.id)} disabled={claimed === job.id} className="rounded-xl bg-white font-black text-[#07110e] hover:bg-[#baff29]">{claimed === job.id ? t("Claimed", "Tomado") : t("Claim shift", "Tomar turno")}</Button></div></article>)}</div>
+        {jobAlert && <p role="status" className="mt-4 text-[#dfff9b]">{jobAlert}</p>}
+        {searchMessage && <p role="status" className="mt-4">{searchMessage}</p>}
+        {!searchMessage && !visible.length && <p className="mt-4">{coordinates ? t("No open shifts found nearby.", "No hay turnos abiertos cerca.") : t("Use your location to find nearby shifts.", "Use su ubicación para encontrar turnos cercanos.")}</p>}
+        <div className="mt-5 grid gap-3 lg:grid-cols-3">{visible.map((job) => <article key={job.id} className="rounded-2xl border border-white/10 bg-white/[.055] p-5 transition hover:-translate-y-1 hover:border-[#baff29]/50"><div className="flex items-center justify-between"><span className="rounded-full bg-[#baff29]/15 px-3 py-1 text-xs font-bold text-[#dfff9b]">{job.category}</span><span className="flex items-center gap-1 text-sm text-white/55"><MapPin className="size-4" /> {job.distance} mi</span></div><h3 className="mt-5 text-xl font-black">{job.title}</h3><p className="mt-1 text-sm text-white/55">{job.business}</p><div className="mt-5 flex items-center justify-between border-t border-white/10 pt-4"><div><p className="text-lg font-black">{formatCents(job.duration * job.rate)}</p><p className="flex items-center gap-1 text-xs text-white/45"><Clock3 className="size-3" /> {job.duration} {t("hrs", "h")} · {formatCents(job.rate)}/{t("hr", "h")} · {t("starts", "comienza")} {new Date(job.startsAt).toLocaleTimeString(isSpanish ? "es-US" : "en-US", { hour: "numeric", minute: "2-digit" })}</p></div></div></article>)}</div>
       </div></section>
-      <footer className="border-t border-white/10 bg-[#07110e] px-4 py-6 text-center text-sm text-white/45">{isSpanish ? `En ${payRate.stateName}, el negocio paga ${formatCents(payRate.businessRateCents)} por hora y el trabajador recibe ${formatCents(payRate.workerRateCents)} por hora. CardAbl retiene $2 por hora antes de los cargos de procesamiento de Stripe. La clasificación del trabajador, verificación, seguro y reglas laborales estatales y locales deben verificarse antes del lanzamiento.` : `In ${payRate.stateName}, the business pays ${formatCents(payRate.businessRateCents)}/hour and the worker receives ${formatCents(payRate.workerRateCents)}/hour. CardAbl retains $2/hour before Stripe processing fees. Worker classification, screening, insurance, and state/local labor rules must be verified before launch.`}</footer>
+      <footer className="border-t border-white/10 bg-[#07110e] px-4 py-6 text-center text-sm text-white/45">{isSpanish ? `En ${payRate.stateName}, el negocio paga ${formatCents(payRate.listedRateCents)} por hora y el trabajador recibe ${formatCents(payRate.listedRateCents)} por hora. CardAbl retiene $2 por hora antes de los cargos de procesamiento de Stripe. La clasificación del trabajador, verificación, seguro y reglas laborales estatales y locales deben verificarse antes del lanzamiento.` : `In ${payRate.stateName}, the business pays ${formatCents(payRate.listedRateCents)}/hour and the worker receives ${formatCents(payRate.listedRateCents)}/hour. CardAbl retains $2/hour before Stripe processing fees. Worker classification, screening, insurance, and state/local labor rules must be verified before launch.`}</footer>
     </main>
   );
 }
